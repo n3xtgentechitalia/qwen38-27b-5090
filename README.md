@@ -1,0 +1,2 @@
+# qwen38-27b-5090
+Qwen3.8-27B NVFP4 on RTX 5090
