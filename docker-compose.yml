@@ -1,0 +1,62 @@
+name: qwen38
+
+services:
+  vllm:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:qwen38-x86_64-cu130}
+    container_name: qwen38
+    restart: unless-stopped
+
+    env_file:
+      - .env
+    environment:
+      # I pesi sono già su disco: nessuna chiamata all'hub all'avvio.
+      HF_HUB_OFFLINE: "1"
+
+    # L'immagine parte già con `vllm serve`: la sostituiamo con lo script che
+    # costruisce i flag da .env.
+    entrypoint: ["/entrypoint.sh"]
+
+    ports:
+      - "${BIND_ADDR:-0.0.0.0}:${HOST_PORT:-8080}:8000"
+
+    volumes:
+      - ./models:/models:ro
+      - ./entrypoint.sh:/entrypoint.sh:ro
+      # Template di chat con l'alias reasoning_effort high->xhigh, senza cui i
+      # client con la scala di Anthropic (Claude Code) prendono un 500.
+      - ./chat_template_compat.jinja:/chat_template_compat.jinja:ro
+      # Cache di torch.compile e dei cuda graph: senza questo volume ogni
+      # riavvio ricompila da zero (~60 s in più all'avvio).
+      - ./cache:/root/.cache/vllm
+
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+    # vLLM usa memoria condivisa fra i worker; ipc host evita il /dev/shm
+    # minuscolo di default.
+    ipc: host
+    ulimits:
+      memlock: -1
+      stack: 67108864
+
+    # Primo avvio: caricamento dei 20,6 GB su link PCIe x4 + compilazione dei
+    # cuda graph. Concedere tempo prima di dichiararlo malato.
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health', timeout=5).status==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 900s
+
+    stop_grace_period: 30s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
